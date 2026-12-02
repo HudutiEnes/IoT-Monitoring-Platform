@@ -1,0 +1,11 @@
+[package]
+name = "digestion-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = "1"
+serde_json = "1"
+postgres = "0.19.14"
+chrono = "0.4.45"
+uuid = { version = "1", features = ["v4", "serde"] }

@@ -1,0 +1,18 @@
+    Checking digestion-rs v0.1.0 (/home/eneshuduti/Dev/University/iot/iot-platform/digestion/digestion-rs)
+warning: unused dependency `postgres`
+ --> Cargo.toml:9:1
+  |
+9 | postgres = "0.19.14"
+  | ^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `postgres`
+warning: unused dependency `serde`
+ --> Cargo.toml:7:1
+  |
+7 | serde = "1"
+  | ^^^^^^^^^^^
+  |
+help: consider removing the dependency on `serde`
+warning: `digestion-rs` (manifest) generated 2 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.09s
