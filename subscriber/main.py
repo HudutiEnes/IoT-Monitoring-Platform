@@ -2,6 +2,7 @@ import os
 import json
 import time
 from datetime import datetime, timezone
+from uuid import UUID
 
 import paho.mqtt.client as mqtt
 import psycopg
@@ -14,6 +15,7 @@ MQTT_USERNAME = os.getenv("MQTT_USERNAME")
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD")
 
 TOPIC = "sensors/#"
+
 
 # Database configuration
 DB_HOST = os.getenv("DB_HOST", "timescaledb")
@@ -55,7 +57,12 @@ def get_timestamp(data):
     if not isinstance(timestamp, str):
         raise ValueError("timestamp must be an ISO 8601 string")
 
-    parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    try:
+        parsed = datetime.fromisoformat(
+            timestamp.replace("Z", "+00:00")
+        )
+    except ValueError:
+        raise ValueError("Invalid ISO 8601 timestamp")
 
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
@@ -63,14 +70,42 @@ def get_timestamp(data):
     return parsed
 
 
-def validate_number(value, field):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{field} must be numeric")
+def validate_metadata(data):
+    if not isinstance(data, dict):
+        raise ValueError("Message must be a JSON object")
 
-    if not __import__("math").isfinite(value):
-        raise ValueError(f"{field} must be finite")
+    device_id = data.get("device_id")
+    sensor = data.get("sensor")
+    position = data.get("position")
+    session_id = data.get("session_id")
 
-    return value
+    if not isinstance(device_id, str) or not device_id.strip():
+        raise ValueError("Missing or invalid device_id")
+
+    if not isinstance(sensor, str) or not sensor.strip():
+        raise ValueError("Missing or invalid sensor type")
+
+    if position is not None:
+        if not isinstance(position, str) or not position.strip():
+            raise ValueError("Invalid position")
+
+    if session_id is not None:
+        if not isinstance(session_id, str):
+            raise ValueError("session_id must be a UUID string or null")
+
+        try:
+            UUID(session_id)
+        except ValueError:
+            raise ValueError("Invalid session_id UUID")
+
+    return {
+        "time": get_timestamp(data),
+        "device_id": device_id,
+        "sensor_type": sensor,
+        "position": position,
+        "session_id": session_id,
+        "payload": data
+    }
 
 
 def register_device(device_id, node_type):
@@ -86,133 +121,19 @@ def register_device(device_id, node_type):
         )
 
 
-def insert_imu_reading(data):
-    device_id = data.get("device_id")
-    position = data.get("position")
-    session_id = data.get("session_id")
-    timestamp = get_timestamp(data)
+def process_message(data):
+    reading = validate_metadata(data)
 
-    if not isinstance(device_id, str) or not device_id:
-        raise ValueError("Missing device_id")
-
-    if position not in ("waist", "wrist"):
-        raise ValueError("position must be waist or wrist")
-
-    accel = data.get("accel", {})
-    gyro = data.get("gyro", {})
-
-    values = [
-        validate_number(accel.get(axis), f"accel.{axis}")
-        for axis in ("x", "y", "z")
-    ]
-
-    values += [
-        validate_number(gyro.get(axis), f"gyro.{axis}")
-        for axis in ("x", "y", "z")
-    ]
-
-    register_device(device_id, "body")
-
-    with db_connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO imu_readings (
-                time, session_id, device_id, position,
-                accel_x, accel_y, accel_z,
-                gyro_x, gyro_y, gyro_z
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                timestamp, session_id, device_id, position,
-                *values
-            )
-        )
-
-    db_connection.commit()
-
-    print(f"Stored MPU-6050 reading: {position}")
-
-
-def insert_hoop_reading(data):
-    device_id = data.get("device_id")
-    session_id = data.get("session_id")
-    timestamp = get_timestamp(data)
-
-    if not isinstance(device_id, str) or not device_id:
-        raise ValueError("Missing device_id")
-
-    distance = validate_number(
-        data.get("distance_mm"),
-        "distance_mm"
+    # Temporary node classification based on position.
+    # We can make this explicit metadata later.
+    node_type = (
+        "hoop" if reading["position"] == "hoop"
+        else "body"
     )
 
-    if not distance.is_integer() if isinstance(distance, float) else False:
-        raise ValueError("distance_mm must be an integer")
+    register_device(reading["device_id"], node_type)
 
-    distance = int(distance)
-
-    if distance < 0:
-        raise ValueError("distance_mm cannot be negative")
-
-    register_device(device_id, "hoop")
-
-    with db_connection.cursor() as cursor:
-        cursor.execute(
-            """
-            INSERT INTO distance_readings (
-                time, session_id, device_id, distance_mm
-            )
-            VALUES (%s, %s, %s, %s)
-            """,
-            (timestamp, session_id, device_id, distance)
-        )
-
-        event_type = data.get("event")
-
-        if event_type is not None:
-            if event_type != "make":
-                raise ValueError("Unsupported basketball event")
-
-            event_id = data.get("event_id")
-
-            if not isinstance(event_id, str) or not event_id:
-                raise ValueError("A unique event_id is required for a make")
-
-            cursor.execute(
-                """
-                INSERT INTO basketball_events (
-                    event_id, time, session_id,
-                    device_id, event_type
-                )
-                VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (event_id) DO NOTHING
-                """,
-                (
-                    event_id, timestamp, session_id,
-                    device_id, event_type
-                )
-            )
-
-    db_connection.commit()
-
-    print("Stored VL53L0X reading")
-
-    if data.get("event") == "make":
-        print(f"Basketball make event: {data['event_id']}")
-
-
-def process_message(data):
-    sensor = data.get("sensor")
-
-    if sensor == "mpu6050":
-        insert_imu_reading(data)
-
-    elif sensor == "vl53l0x":
-        insert_hoop_reading(data)
-
-    else:
-        raise ValueError(f"Unknown sensor type: {sensor}")
+    return reading
 
 
 def on_connect(client, userdata, flags, reason_code, properties):
@@ -235,9 +156,17 @@ def on_message(client, userdata, message):
         if db_connection is None or db_connection.closed:
             connect_database()
 
-        process_message(data)
+        reading = process_message(data)
 
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        print(
+            f"Received {reading['sensor_type']} | "
+            f"Device: {reading['device_id']} | "
+            f"Position: {reading['position']}"
+        )
+
+        # Generic database storage will be connected here.
+
+    except (ValueError, UnicodeDecodeError) as error:
         print(f"Invalid sensor message: {error}")
 
     except psycopg.Error as error:
@@ -270,3 +199,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
